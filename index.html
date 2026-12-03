@@ -2285,7 +2285,7 @@ function draw(){if(jv.hidden)return;t+=1/60;boot=still?1:Math.min(1,boot+1/70);
   hist.copyWithin(0,1);hist[63]=pulse;wx.clearRect(0,0,440,92);wx.strokeStyle="rgba("+rgb+",.9)";wx.lineWidth=2;wx.beginPath();for(let i=0;i<64;i++){const y=46+(i%2?1:-1)*hist[i]*42;i?wx.lineTo(i*7,y):wx.moveTo(0,y)}wx.stroke();
   requestAnimationFrame(draw)}
 
-function open_(){if(!jv.hidden){if(SR&&!micOn)toggleMic(true);return}boot=0;jv.hidden=false;fitOrb();jvStats();setMode(SR?"off":"nosr");requestAnimationFrame(draw);$("#jv-type").focus();if(SR)toggleMic(true)}
+function open_(){if(!jv.hidden){if(SR&&!micOn)toggleMic(true);return}boot=0;awake=Date.now()+9000;jv.hidden=false;fitOrb();jvStats();setMode(SR?"off":"nosr");requestAnimationFrame(draw);$("#jv-type").focus();if(SR)toggleMic(true)}
 function close_(){jv.hidden=true;toggleMic(false);hush();$("#jv-ask").hidden=true}
 $("#jv-btn").onclick=open_;$("#jv-x").onclick=close_;$("#jv-mic").onclick=()=>toggleMic(!micOn);
 $("#jv-type").onkeydown=e=>{if(e.key==="Enter"&&e.target.value.trim()){const q=e.target.value.trim();e.target.value="";hush();ask(q)}};

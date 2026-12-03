@@ -764,6 +764,23 @@ def hear_state():
         return {}
 
 
+def pick_mic(devices, running):
+    """NVIDIA Broadcast's mic while its app runs (it removes room noise, and the thresholds here are tuned for it), whatever
+    Windows' default is: with the default on the raw Realtek mic Jarvis stopped hearing him (2026-12-03). None = default."""
+    want = os.environ.get("JARVIS_MIC", "NVIDIA Broadcast")
+    if want == "NVIDIA Broadcast" and not running:
+        return None
+    return next((i for i, d in enumerate(devices) if d["max_input_channels"] and want.lower() in d["name"].lower()), None)
+
+
+def broadcast_running():
+    try:
+        return "NVIDIA Broadcast" in subprocess.run(["tasklist", "/FI", "IMAGENAME eq NVIDIA Broadcast.exe"], capture_output=True,
+                                                    text=True, timeout=10, creationflags=0x08000000).stdout
+    except Exception:
+        return False
+
+
 def page_waits():
     return hear_state().get("listen", False)
 
@@ -804,7 +821,9 @@ def main():
     blocks = queue.Queue()
     while True:  # the mic stream, reopened whenever it stalls (another app grabbing the mic froze it on 2026-11-25)
         try:
-            mic = sd.InputStream(samplerate=RATE, channels=1, dtype="int16", blocksize=CHUNK,
+            device = pick_mic(sd.query_devices(), broadcast_running())
+            log(f"mic: {sd.query_devices(device if device is not None else sd.default.device[0])['name']}")
+            mic = sd.InputStream(device=device, samplerate=RATE, channels=1, dtype="int16", blocksize=CHUNK,
                                  callback=lambda data, *_: blocks.put(data[:, 0].copy()))
             mic.start()
         except Exception as e:
