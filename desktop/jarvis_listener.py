@@ -323,6 +323,32 @@ def first_video(query):
     return m.group(1) if m else None
 
 
+def calendar_url(arg):
+    when, _, rest = arg.partition("|")
+    mins, _, title = rest.partition("|")
+    try:
+        start = time.mktime(time.strptime(when.strip().replace("T", " "), "%Y-%m-%d %H:%M"))
+    except (ValueError, OverflowError, OSError):
+        return ""
+    if not title.strip():
+        return ""
+    n = int(mins) if mins.strip().isdigit() else 0
+    end = start + 60 * (n if 0 < n <= 1440 else 60)
+    f = lambda t: time.strftime("%Y%m%dT%H%M%S", time.localtime(t))
+    return "https://calendar.google.com/calendar/render?" + urllib.parse.urlencode({"action": "TEMPLATE", "text": title.strip(), "dates": f(start) + "/" + f(end)})
+
+
+def whatsapp_url(arg):
+    phone, _, text = arg.partition("|")
+    if not text.strip():
+        return ""
+    q = {"text": text.strip()}
+    digits = re.sub(r"[^0-9]", "", phone)
+    if len(digits) >= 8:
+        q["phone"] = digits
+    return "whatsapp://send?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote)
+
+
 def browse(url):
     """Websites open in Chrome (his browser), not the Windows default (Edge)."""
     if CHROME.exists():
@@ -471,6 +497,18 @@ def act(action, arg, confirmed=False):
         rs = load_reminders() + [{"at": at, "text": what.strip()[:300]}]
         save_reminders(sorted(rs, key=lambda r: r["at"]))
         return f"Reminder set for {time.strftime('%A %H:%M', time.localtime(at))}: {what.strip()}."
+    if action == "calendar_add":  # arg: "<YYYY-MM-DD HH:MM>|<minutes>|<title>"; opens Google Calendar filled in, he presses Save
+        url = calendar_url(arg)
+        if not url:
+            return "I need the date, time and title."
+        browse(url)
+        return "The event is ready in your calendar, sir. Press save."
+    if action == "whatsapp_draft":  # arg: "<phone or empty>|<message>"; WhatsApp opens with it typed, he presses Send
+        url = whatsapp_url(arg)
+        if not url:
+            return "What should the message say?"
+        os.startfile(url)
+        return "The message is ready in WhatsApp, sir. You press send."
     if action == "list_reminders":
         rs = load_reminders()
         return "No reminders." if not rs else " ".join(f"{time.strftime('%a %H:%M', time.localtime(r['at']))}: {r['text']}." for r in rs[:10])

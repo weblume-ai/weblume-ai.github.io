@@ -2111,11 +2111,17 @@ const JV_TOOLS=[["open_app","Open an installed app or a well-known site by its E
   ["remember","Keep a note he asks you to remember (a fact, a preference, a client); arg: the note in his words."]]
   .map(([name,description])=>({type:"function",function:{name,description,parameters:{type:"object",properties:{arg:{type:"string"}},required:["arg"]}}}))
   .concat([{type:"function",function:{name:"remind_me",description:"Set a reminder or timer.",parameters:{type:"object",properties:{
-    when:{type:"string",description:"Local date and time 'YYYY-MM-DD HH:MM' (work it out from now, e.g. in 10 minutes, tomorrow 5 pm)."},text:{type:"string",description:"What to remind him, in his words."}},required:["when","text"]}}}]);
+    when:{type:"string",description:"Local date and time 'YYYY-MM-DD HH:MM' (work it out from now, e.g. in 10 minutes, tomorrow 5 pm)."},text:{type:"string",description:"What to remind him, in his words."}},required:["when","text"]}}},
+  {type:"function",function:{name:"add_to_calendar",description:"Put a meeting or appointment in his Google Calendar (opens it filled in; he presses Save).",parameters:{type:"object",properties:{
+    when:{type:"string",description:"Local start 'YYYY-MM-DD HH:MM'."},title:{type:"string",description:"Event title, in his words."},minutes:{type:"string",description:"Length in minutes, default 60."}},required:["when","title"]}}},
+  {type:"function",function:{name:"whatsapp_message",description:"Write a WhatsApp message for him (opens WhatsApp with it typed; he presses Send, you never send).",parameters:{type:"object",properties:{
+    text:{type:"string",description:"The message, in his words and language (Arabic stays Arabic)."},phone:{type:"string",description:"Number with country code, only if he said it."}},required:["text"]}}}]);
 // tools the page answers itself (the web and the app's memory), the rest go to the listener
 async function jvLocal(name,args){
   if(name==="remind_me"){const at=new Date(String(args.when||"").replace(" ","T")).getTime()/1000;if(!at)return{result:"I couldn't read that time."};
     return fetch("/api/do",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"add_reminder",arg:at+"|"+(args.text||"")})}).then(x=>x.json()).catch(()=>({error:"The Jarvis listener isn't running."}))}
+  if(name==="add_to_calendar"||name==="whatsapp_message"){const cal=name==="add_to_calendar";
+    return fetch("/api/do",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:cal?"calendar_add":"whatsapp_draft",arg:cal?(args.when||"")+"|"+(args.minutes||"")+"|"+(args.title||""):(args.phone||"")+"|"+(args.text||"")})}).then(x=>x.json()).catch(()=>({error:"The Jarvis listener isn't running."}))}
   if(name==="web_search"){const j=await fetch("/api/search?q="+encodeURIComponent(args.arg||"")).then(x=>x.json()).catch(()=>({}));
     return{result:(j.results||[]).slice(0,5).map(r=>(r.title||"")+": "+(r.snippet||r.body||"")).join("\n")||"No results."}}
   if(name==="remember"){const j=await fetch("/api/memory",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:args.arg||""})}).then(x=>x.json()).catch(()=>({}));
