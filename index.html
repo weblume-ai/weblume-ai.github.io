@@ -2061,7 +2061,7 @@ jv.innerHTML='<span class="jv-brand">PHAINORA</span><span class="jv-time"><b id=
   +'<div class="jv-ask" id="jv-ask" hidden><span></span><button type="button" class="pri" data-a="1">✅ موافق</button><button type="button" data-a="0">✖ لا</button></div>'
   +'<div class="jv-bar"><button type="button" id="jv-mic" aria-label="الميكروفون" aria-pressed="false">🎙</button><input id="jv-type" placeholder="اتكلم أو اكتب هنا…" aria-label="اكتب لـ Jarvis"><button type="button" id="jv-x" aria-label="اقفل Jarvis">✕</button></div>';
 document.body.appendChild(jv);
-const S={idle:"قول «يا جارفيس» وبعدها طلبك",listen:"سامعك…",think:"بيشتغل…",speak:"بيتكلم…",ask:"محتاج موافقتك",off:"الميكروفون مقفول، اكتب تحت أو دوس 🎙",nosr:"المتصفح ده مش بيدعم السمع. افتح البرنامج من الأيقونة (Edge) أو اكتب تحت."};
+const S={idle:"سقّف مرتين وكلّمني",listen:"سامعك…",think:"بيشتغل…",speak:"بيتكلم…",ask:"محتاج موافقتك",off:"الميكروفون مقفول، اكتب تحت أو دوس 🎙",nosr:"المتصفح ده مش بيدعم السمع. افتح البرنامج من الأيقونة (Edge) أو اكتب تحت."};
 let mode="idle",awake=0,rec=null,micOn=false,level=0,pulse=0,stream=null,an=null,reply="",answer=null,serverEar=false,polled=false;
 const setMode=m=>{mode=m;$("#jv-state").textContent=S[m]};
 function jvLogAdd(q){const l=$("#jv-log");if(!l)return;constli=document.createElement("li"),tm=document.createElement("small");tm.textContent=new Date().toLocaleTimeString("en-GB");li.append(tm,document.createTextNode(q.slice(0,70)));l.prepend(li);while(l.children.length>5)l.lastChild.remove()}
@@ -2089,7 +2089,8 @@ function sayBrowser(t,after){
   parts.forEach((p,i)=>{const u=new SpeechSynthesisUtterance(p);u.lang=voice?voice.lang:"en-GB";if(voice)u.voice=voice;u.rate=1.0;u.pitch=0.85;if(i===parts.length-1){u.onend=u.onerror=()=>{if(after)after();else done()}}speechSynthesis.speak(u)})}
 // after it answers it keeps listening for a follow-up for a few seconds without the wake word
 let listenFrom=0; // a short gap after it speaks, so the mic doesn't catch the end of its own voice ("Yes, sir" came back as a request)
-function done(){awake=Date.now()+9000;listenFrom=Date.now()+800;setMode(micOn?"idle":"off");startRec()}
+const JV_FOLLOW=45000; // how long it keeps listening after it answers (or opens), without claps
+function done(){awake=Date.now()+JV_FOLLOW;listenFrom=Date.now()+800;setMode(micOn?"idle":"off");startRec()}
 
 function startRec(){if(!SR||!micOn||rec||jv.hidden||mode==="speak"||mode==="think"||serverEar)return;
   rec=new SR();rec.lang="ar-EG";rec.continuous=true;rec.interimResults=true;
@@ -2097,7 +2098,7 @@ function startRec(){if(!SR||!micOn||rec||jv.hidden||mode==="speak"||mode==="thin
     const open=Date.now()<awake;
     if(tmp&&(open||WAKE.test(tmp))){$("#jv-you").textContent=tmp.replace(WAKE,"");if(mode==="idle")setMode("listen")}
     fin=fin.trim();if(!fin||!(open||WAKE.test(fin)))return;
-    const q=fin.replace(WAKE,"").trim();if(!q){awake=Date.now()+9000;say("Yes, sir?");return}ask(q)};
+    const q=fin.replace(WAKE,"").trim();if(!q){awake=Date.now()+JV_FOLLOW;say("Yes, sir?");return}ask(q)};
   rec.onend=()=>{rec=null;if(micOn&&!jv.hidden&&mode!=="speak"&&mode!=="think")setTimeout(startRec,300)};
   rec.onerror=e=>{if(/not-allowed|service-not-allowed/.test(e.error)){toggleMic(false);$("#jv-say").textContent="اسمح للميكروفون (علامة القفل فوق) أو اكتب تحت."}};
   try{rec.start()}catch(e){rec=null}}
@@ -2219,7 +2220,7 @@ function jvCommand(s){s=s.replace(/[.،!؟?]+$/,"").trim();
   if(m){const what=m[1].replace(/^(لي\s+)?(أول|اول|first)\s+/i,"").replace(/^(أغنية|اغنية|اغنيه|أغنيه|الأغنية|الاغنية|أغاني|اغاني|song|track)\s+/i,"").replace(/^(في|من|ف)\s+/,"")
       .replace(/^(تراك|ألبوم|البوم|الألبوم|album)\s+/i,"").replace(/\s+(على|ع|في|من)\s+(يوتيوب|اليوتيوب|youtube)$/i,"").trim();if(what.length>1)return["play_youtube",what]}
   return null}
-async function ask(q){if(!q.replace(WAKE," ").replace(/[\s.،,!؟?]+/g,"")){awake=Date.now()+9000;say("Yes, sir?");return} // only its name: answer and wait
+async function ask(q){if(!q.replace(WAKE," ").replace(/[\s.،,!؟?]+/g,"")){awake=Date.now()+JV_FOLLOW;say("Yes, sir?");return} // only its name: answer and wait
   // while a project is still building he can keep talking: only a second big job waits; the project's own reply is kept for when it ends
   if(busy&&classifyTask(q)!=="chat"){say("I'm still building the last one, sir. I'll tell you when it's done.");return}
   stopRec();hush();awake=0;$("#jv-you").textContent=q;jvLogAdd(q);$("#jv-say").textContent="";$("#jv-say").style.whiteSpace="";setMode("think");
@@ -2284,7 +2285,7 @@ function draw(){if(jv.hidden)return;t+=1/60;boot=still?1:Math.min(1,boot+1/70);
   // the audio trace in the side panel
   requestAnimationFrame(draw)}
 
-function open_(){if(!jv.hidden){if(SR&&!micOn)toggleMic(true);return}boot=0;awake=Date.now()+15000;jv.hidden=false;fitOrb();jvStats();setMode(SR?"off":"nosr");requestAnimationFrame(draw);$("#jv-type").focus();if(SR)toggleMic(true)}
+function open_(){if(!jv.hidden){if(SR&&!micOn)toggleMic(true);return}boot=0;awake=Date.now()+JV_FOLLOW;jv.hidden=false;fitOrb();jvStats();setMode(SR?"off":"nosr");requestAnimationFrame(draw);$("#jv-type").focus();if(SR)toggleMic(true)}
 function close_(){jv.hidden=true;toggleMic(false);hush();$("#jv-ask").hidden=true}
 $("#jv-btn").onclick=open_;$("#jv-x").onclick=close_;$("#jv-mic").onclick=()=>toggleMic(!micOn);
 $("#jv-type").onkeydown=e=>{if(e.key==="Enter"&&e.target.value.trim()){const q=e.target.value.trim();e.target.value="";hush();ask(q)}};
@@ -2298,7 +2299,7 @@ if(VIA_SERVER)setInterval(()=>{if(serverEar&&mode==="listen"&&Date.now()>awake+8
   fetch("/api/jarvis"+(want?"?listen=1":"")).then(r=>r.json()).then(j=>{
     polled=true;if(j.hear!==serverEar){serverEar=!!j.hear;if(serverEar){stopRec();if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;an=null}}else startRec()}
     // two claps or "Hey Jarvis" while it talks: it stops talking at once and listens
-    if(j.open){if(!jv.hidden)hush();open_();try{window.focus()}catch(e){}awake=Date.now()+9000;if(serverEar)setMode("listen")}
+    if(j.open){if(!jv.hidden)hush();open_();try{window.focus()}catch(e){}awake=Date.now()+JV_FOLLOW;if(serverEar)setMode("listen")}
     if(typeof j.say==="string"&&j.say){if(jv.hidden)open_();say(j.say)} // a reminder came due
     if(typeof j.text==="string"&&!jv.hidden&&mode!=="ask"){$("#jv-you").textContent=j.text;ask(j.text)}}).catch(()=>{})},300);
 })();
