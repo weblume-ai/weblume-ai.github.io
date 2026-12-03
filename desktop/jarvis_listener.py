@@ -349,6 +349,36 @@ def whatsapp_url(arg):
     return "whatsapp://send?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote)
 
 
+NOTIFICATIONS = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Windows/Notifications/wpndatabase.db"
+
+
+def whatsapp_messages(db=NOTIFICATIONS, hours=24):
+    """The WhatsApp notifications still in Windows' own list (WhatsApp app or Phone Link), newest first. Read-only: WhatsApp
+    itself is never touched, so nothing can get the number banned. A message already dismissed or read on the PC is gone."""
+    import sqlite3
+    import xml.etree.ElementTree as ET
+    since = int((time.time() - hours * 3600 + 11644473600) * 10_000_000)  # Windows FILETIME
+    con = sqlite3.connect(f"file:{Path(db).as_posix()}?mode=ro", uri=True, timeout=3)
+    try:
+        rows = con.execute("select n.Payload from Notification n join NotificationHandler h on h.RecordId = n.HandlerId "
+                           "where n.Type = 'toast' and lower(h.PrimaryId) like '%whatsapp%' and n.ArrivalTime > ? "
+                           "order by n.ArrivalTime desc limit 40", (since,)).fetchall()
+    finally:
+        con.close()
+    out = []
+    for (payload,) in rows:
+        try:
+            texts = [" ".join((t.text or "").split()) for t in ET.fromstring(payload).iter("text")]
+        except ET.ParseError:
+            continue
+        texts = [t for t in texts if t and t.replace("\xa0", " ").lower() not in ("whatsapp", "whatsapp business")]
+        if len(texts) >= 2:
+            line = f"{texts[0][:60]}: {texts[1][:200]}"
+            if line not in out:
+                out.append(line)
+    return out[:8]
+
+
 def browse(url):
     """Websites open in Chrome (his browser), not the Windows default (Edge)."""
     if CHROME.exists():
@@ -509,6 +539,12 @@ def act(action, arg, confirmed=False):
             return "What should the message say?"
         os.startfile(url)
         return "The message is ready in WhatsApp, sir. You press send."
+    if action == "read_messages":
+        try:
+            return "\n".join(whatsapp_messages())
+        except Exception as e:
+            log(f"messages: {e}")
+            return "ERROR"
     if action == "list_reminders":
         rs = load_reminders()
         return "No reminders." if not rs else " ".join(f"{time.strftime('%a %H:%M', time.localtime(r['at']))}: {r['text']}." for r in rs[:10])
