@@ -744,7 +744,8 @@ def voice_server():
                     msg = act(str(body.get("action", "")), body.get("arg"), confirmed=body.get("confirmed") is True)
                 except Exception as e:
                     msg = f"That didn't work: {e}"
-                log(f"do {body.get('action')} {body.get('arg')!r}: {msg}")
+                private = body.get('action') in ('read_messages', 'get_selection', 'type_text', 'whatsapp_draft')  # his messages and texts stay out of the log file
+                log(f"do {body.get('action')} {'(hidden)' if private else repr(body.get('arg'))}: {f'({len(str(msg))} chars)' if private else msg}")
                 if isinstance(msg, tuple):
                     out = json.dumps({"result": "Waiting for his yes on the screen.",
                                       "confirm": {"action": body.get("action"), "arg": body.get("arg"), "label": msg[1]}}).encode()
@@ -932,7 +933,7 @@ def main():
             RAW[0] = None
 
 
-RAW, RAWS = [None], []  # the raw mic's latest 80 ms block (claps), and its open stream
+RAW, RAWS, SROOM = [None], [], [0.002]  # SROOM: the speech mic's own room level (claps use the raw mic's)  # the raw mic's latest 80 ms block (claps), and its open stream
 
 
 def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
@@ -945,12 +946,12 @@ def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
     if talk is not None:  # recording what you say to Jarvis
         talk["loud"] = max(talk.get("loud", 0), rms)
         talk["frames"].append(pcm.copy())  # the untouched sound for Whisper; it's evened out once at the end
-        if rms > max(SPEECH, 2.5 * room):
+        if rms > max(SPEECH, 2.5 * SROOM[0]):
             talk["spoke"], talk["quiet"] = talk["spoke"] or now, now
         age = now - talk["t0"]
         if (talk["spoke"] and now - talk["quiet"] > END_QUIET) or age > MAX_TALK or (not talk["spoke"] and age > NO_SPEECH):
             heard = ears.text(talk["frames"]) if talk["spoke"] else ""
-            log(f"heard: {heard!r} (loudest {talk['loud']:.4f}, needed {max(SPEECH, 2.5 * room):.4f})")
+            log(f"heard: {heard!r} (loudest {talk['loud']:.4f}, needed {max(SPEECH, 2.5 * SROOM[0]):.4f})")
             if heard or talk["wake"]:
                 post_text(heard)  # only its name: the page answers "Yes, sir?" and waits
             talk, last = None, time.time()
@@ -961,6 +962,7 @@ def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
     if ears.model and n % 4 == 0 and page_waits():  # Jarvis answered and waits for your reply
         return start(False), room, claps, last, n
     score = model.predict(loud).get("hey_jarvis", 0)
+    SROOM[0] = 0.98 * SROOM[0] + 0.02 * rms
     if RAW[0] is not None:  # claps are measured on the raw mic: Broadcast's output has them removed
         x = RAW[0].astype(np.float32) / 32768
         peak, rms = float(np.abs(x).max()), float(np.sqrt((x * x).mean()))
@@ -982,7 +984,7 @@ def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
     CL["prev"] = rms
     if TEST:
         print(f"peak {peak:.2f}  room {room:.3f}  jarvis {score:.2f}" + ("  CLAP" if clap else ""), flush=True)
-    if score > 0.05 or peak > 0.05:
+    if score > 0.15 or peak > 0.6 * CLAP_PEAK or clap:  # only near-misses: every faint sound flooded the 500-line log (12 rewrites a second)
         log(f"peak {peak:.2f} room {room:.3f} jarvis {score:.2f}" + (" CLAP" if clap else ""))
     # exactly two: wait half a second after the second clap, a third one (a burst of noise) cancels
     if CL["double"] and len(claps) > 2:
