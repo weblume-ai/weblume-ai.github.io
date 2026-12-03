@@ -72,7 +72,7 @@ def open_jarvis(why):
 
 PRE_ROLL = 8       # blocks (80 ms each) kept from before a request starts
 SPEECH = 0.002      # raw loudness that counts as talking: NVIDIA Broadcast mutes the room (~0.00002) and keeps the voice quiet (~0.005)
-END_QUIET, NO_SPEECH, MAX_TALK = 1.6, 6.0, 25.0   # seconds: pause that ends a request, wait for a first word, longest request
+END_QUIET, NO_SPEECH, MAX_TALK = 1.3, 6.0, 25.0   # seconds: pause that ends a request, wait for a first word, longest request
 JUNK = {"", "اشتركوا في القناة", "ترجمة نانسي قنقر", "شكرا للمشاهدة", "Thank you."}  # what Whisper invents from silence
 
 
@@ -113,6 +113,11 @@ class Ears:
         g = {}
         gt = threading.Thread(target=lambda: g.update(t=gemini_text(audio)), daemon=True)
         gt.start()
+        if w:  # Whisper (~1 s on the GPU) first: when he spoke English it is right, so nobody waits for Gemini
+            w.join(4)
+            wt = local.get("t", "")
+            if wt and len(re.findall(r"[A-Za-z]", wt)) > 2 * len(re.findall(r"[\u0600-\u06FF]", wt)):
+                return "" if wt.strip(" .،") in JUNK else wt
         gt.join(GEMINI_WAIT + 0.2)  # Whisper turns Egyptian into wrong Fusha ("هل يمكنك الابتعاد…"); Gemini keeps what he said
         t = g.get("t")
         if t is None and w:  # Gemini slow or down: don't make him wait, Whisper is ready by now
@@ -125,7 +130,7 @@ class Ears:
         return "" if t.strip(" .،") in JUNK else t
 
 
-GEMINI_WAIT = 3.5  # seconds; Gemini answers in 2-3 s, past that Whisper's text is used
+GEMINI_WAIT = 2.5  # seconds; Gemini answers in ~2 s, past that Whisper's text is used (3.5 made every request feel slow)
 GEMINI_EARS = ("gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-3.1-flash-lite")
 BUSY = {}
 SETTINGS = Path(__file__).resolve().parent.parent / "weblume-settings.json"  # the app's saved keys (git-ignored)
@@ -164,8 +169,8 @@ def gemini_text(audio):
             parts = json.load(urllib.request.urlopen(req, timeout=end - time.time()))["candidates"][0].get("content", {}).get("parts", [])
             return "".join(p.get("text", "") for p in parts).strip()
         except Exception as e:
-            if getattr(e, "code", 0) in (429, 503):
-                BUSY[model] = time.time() + 120  # out of free quota or overloaded: skip it for 2 minutes
+            if getattr(e, "code", 0) in (429, 503) or "timed out" in str(e):
+                BUSY[model] = time.time() + 120  # out of quota, overloaded or slow: skip it for 2 minutes
             log(f"gemini ears {model}: {str(e)[:120]}")
     return None
 
@@ -305,6 +310,60 @@ def keys(combo):
     for vk in reversed(parts):
         k(vk, 0, 2, 0)
     return True
+
+
+def clipboard(text=None):
+    """Read the clipboard's text, or set it (text=str). Windows' own API: PowerShell took ~0.5 s per call."""
+    u, k = ctypes.windll.user32, ctypes.windll.kernel32
+    u.OpenClipboard.argtypes, u.GetClipboardData.restype = [ctypes.c_void_p], ctypes.c_void_p
+    k.GlobalLock.restype, k.GlobalLock.argtypes, k.GlobalUnlock.argtypes = ctypes.c_void_p, [ctypes.c_void_p], [ctypes.c_void_p]
+    k.GlobalAlloc.restype, u.SetClipboardData.argtypes = ctypes.c_void_p, [ctypes.c_uint, ctypes.c_void_p]
+    for _ in range(10):
+        if u.OpenClipboard(None):
+            break
+        time.sleep(0.03)
+    else:
+        return ""
+    try:
+        if text is None:
+            h = u.GetClipboardData(13)  # CF_UNICODETEXT
+            p = k.GlobalLock(h) if h else None
+            try:
+                return ctypes.wstring_at(p) if p else ""
+            finally:
+                if p:
+                    k.GlobalUnlock(h)
+        u.EmptyClipboard()
+        data = text.encode("utf-16-le") + b"\0\0"
+        h = k.GlobalAlloc(0x0002, len(data))
+        ctypes.memmove(k.GlobalLock(h), data, len(data))
+        k.GlobalUnlock(h)
+        u.SetClipboardData(13, h)
+        return text
+    finally:
+        u.CloseClipboard()
+
+
+def selected_text():
+    """What he has selected in his window (ctrl+c there), with his own clipboard put back."""
+    h = LAST_WINDOW[0]
+    cls = ctypes.create_unicode_buffer(256)
+    if h:
+        ctypes.windll.user32.GetClassNameW(h, cls, 256)
+    if re.search(r"Console|CASCADIA|mintty|Terminal", cls.value, re.I):  # ctrl+c there would stop what's running
+        return ""
+    old = clipboard()
+    clipboard("")
+    focus_back()
+    keys("ctrl+c")
+    got = ""
+    for _ in range(12):
+        time.sleep(0.05)
+        got = clipboard()
+        if got:
+            break
+    clipboard(old)
+    return got.strip()[:4000]
 
 
 def type_text(text):
@@ -545,6 +604,8 @@ def act(action, arg, confirmed=False):
         except Exception as e:
             log(f"messages: {e}")
             return "ERROR"
+    if action == "get_selection":
+        return selected_text()
     if action == "list_reminders":
         rs = load_reminders()
         return "No reminders." if not rs else " ".join(f"{time.strftime('%a %H:%M', time.localtime(r['at']))}: {r['text']}." for r in rs[:10])
@@ -773,6 +834,15 @@ def pick_mic(devices, running):
     return next((i for i, d in enumerate(devices) if d["max_input_channels"] and want.lower() in d["name"].lower()), None)
 
 
+def raw_mic(devices, used):
+    """The real microphone behind NVIDIA Broadcast, for claps: Broadcast filters a clap out as noise (no clap got through on
+    2026-12-03). None = none needed (speech already comes from the raw mic) or none found."""
+    if used is None:
+        return None
+    skip = re.compile(r"broadcast|voice changer|sound mapper|primary sound|stereo mix|virtual", re.I)
+    return next((i for i, d in enumerate(devices) if d["max_input_channels"] and not skip.search(d["name"])), None)
+
+
 def broadcast_running():
     try:
         return "NVIDIA Broadcast" in subprocess.run(["tasklist", "/FI", "IMAGENAME eq NVIDIA Broadcast.exe"], capture_output=True,
@@ -826,6 +896,16 @@ def main():
             mic = sd.InputStream(device=device, samplerate=RATE, channels=1, dtype="int16", blocksize=CHUNK,
                                  callback=lambda data, *_: blocks.put(data[:, 0].copy()))
             mic.start()
+            raw_dev = raw_mic(sd.query_devices(), device)
+            if raw_dev is not None:
+                try:
+                    raw = sd.InputStream(device=raw_dev, samplerate=RATE, channels=1, dtype="int16", blocksize=CHUNK,
+                                         callback=lambda data, *_: RAW.__setitem__(0, data[:, 0].copy()))
+                    raw.start()
+                    RAWS.append(raw)
+                    log(f"claps from: {sd.query_devices(raw_dev)['name']}")
+                except Exception as e:
+                    log(f"raw mic: {e}")
         except Exception as e:
             log(f"mic: {e}")
             time.sleep(3)
@@ -843,10 +923,16 @@ def main():
                     log(f"error: {e}")
                     talk = None
         finally:
-            try:
-                mic.close()
-            except Exception:
-                pass
+            for m in [mic] + RAWS:
+                try:
+                    m.close()
+                except Exception:
+                    pass
+            RAWS.clear()
+            RAW[0] = None
+
+
+RAW, RAWS = [None], []  # the raw mic's latest 80 ms block (claps), and its open stream
 
 
 def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
@@ -875,6 +961,9 @@ def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
     if ears.model and n % 4 == 0 and page_waits():  # Jarvis answered and waits for your reply
         return start(False), room, claps, last, n
     score = model.predict(loud).get("hey_jarvis", 0)
+    if RAW[0] is not None:  # claps are measured on the raw mic: Broadcast's output has them removed
+        x = RAW[0].astype(np.float32) / 32768
+        peak, rms = float(np.abs(x).max()), float(np.sqrt((x * x).mean()))
     # a clap: loud, sudden (the block before was much quieter) and gone at once (the next block drops sharply).
     # Loud talking, laughing or music stay loud, so they never count (they opened Jarvis by themselves on 2026-11-25).
     clap = False
