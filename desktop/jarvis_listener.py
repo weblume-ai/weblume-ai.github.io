@@ -857,13 +857,14 @@ def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
     # NVIDIA Broadcast hands over a quiet voice (peaks under 0.15), too quiet for the models: boost it first
     loud = np.clip(pcm.astype(np.int32) * GAIN, -32768, 32767).astype(np.int16)
     if talk is not None:  # recording what you say to Jarvis
+        talk["loud"] = max(talk.get("loud", 0), rms)
         talk["frames"].append(pcm.copy())  # the untouched sound for Whisper; it's evened out once at the end
         if rms > max(SPEECH, 2.5 * room):
             talk["spoke"], talk["quiet"] = talk["spoke"] or now, now
         age = now - talk["t0"]
         if (talk["spoke"] and now - talk["quiet"] > END_QUIET) or age > MAX_TALK or (not talk["spoke"] and age > NO_SPEECH):
             heard = ears.text(talk["frames"]) if talk["spoke"] else ""
-            log(f"heard: {heard!r}")
+            log(f"heard: {heard!r} (loudest {talk['loud']:.4f}, needed {max(SPEECH, 2.5 * room):.4f})")
             if heard or talk["wake"]:
                 post_text(heard)  # only its name: the page answers "Yes, sir?" and waits
             talk, last = None, time.time()

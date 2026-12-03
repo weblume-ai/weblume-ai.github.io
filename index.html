@@ -2058,7 +2058,7 @@ const css=document.createElement("style");css.textContent=`
 #jv-mic.on{background:var(--jb);border-color:var(--jbl);box-shadow:0 0 20px rgba(24,168,255,.6)}
 #jv button:focus-visible,#jv input:focus-visible{outline:2px solid var(--jbl);outline-offset:3px}
 @media (max-width:900px){#jv .jv-panel{display:none}.jv-you,.jv-say{max-width:100%}}
-@media (prefers-reduced-motion:reduce){#jv::after,#jv .jv-panel,#jv-log li{animation:none}#jv::after{display:none}}
+@media (prefers-reduced-motion:reduce){#jv:not(.move)::after{display:none}#jv:not(.move) .jv-panel,#jv:not(.move) #jv-log li{animation:none}}
 @media (prefers-reduced-motion:reduce){#jv-orb{opacity:.9}}`;document.head.appendChild(css);
 const jv=document.createElement("div");jv.id="jv";jv.hidden=true;jv.setAttribute("role","dialog");jv.setAttribute("aria-label","Jarvis");
 jv.innerHTML='<span class="jv-brand">PHAINORA <b>// J.A.R.V.I.S</b></span><i class="jv-corner a"></i><i class="jv-corner b"></i><i class="jv-corner c"></i><i class="jv-corner d"></i>'
@@ -2252,7 +2252,7 @@ function arcs(c,r,rot,starts,len,w,col){cx.lineWidth=w;cx.strokeStyle=col;for(co
 function spoke(c,a,r0,r1){cx.beginPath();cx.moveTo(c+Math.cos(a)*r0,c+Math.sin(a)*r0);cx.lineTo(c+Math.cos(a)*r1,c+Math.sin(a)*r1);cx.stroke()}
 function ring(c,r,w,col){cx.lineWidth=w;cx.strokeStyle=col;cx.beginPath();cx.arc(c,c,r,0,6.2832);cx.stroke()}
 function fitOrb(){size=Math.min(innerWidth*.92,innerHeight*.56,innerWidth>900?innerWidth*.5:9999);const d=devicePixelRatio||1;cv.style.width=cv.style.height=size+"px";cv.width=cv.height=size*d;cx.setTransform(d,0,0,d,0,0)}
-const still=matchMedia("(prefers-reduced-motion: reduce)").matches;
+const still=!VIA_SERVER&&matchMedia("(prefers-reduced-motion: reduce)").matches;if(VIA_SERVER)jv.classList.add("move");
 function draw(){if(jv.hidden)return;t+=1/60;boot=still?1:Math.min(1,boot+1/70);
   if(an){an.getByteTimeDomainData(buf);let m=0;for(const v of buf)m=Math.max(m,Math.abs(v-128));level=level*.7+m/128*.3}
   const act=mode==="listen"?Math.min(1,(an?.15+level*3:.3+.15*Math.sin(t*5))):mode==="speak"?.55+.4*Math.sin(t*9)*Math.sin(t*3.7):mode==="think"?.3:.05;
@@ -2285,7 +2285,7 @@ function draw(){if(jv.hidden)return;t+=1/60;boot=still?1:Math.min(1,boot+1/70);
   hist.copyWithin(0,1);hist[63]=pulse;wx.clearRect(0,0,440,92);wx.strokeStyle="rgba("+rgb+",.9)";wx.lineWidth=2;wx.beginPath();for(let i=0;i<64;i++){const y=46+(i%2?1:-1)*hist[i]*42;i?wx.lineTo(i*7,y):wx.moveTo(0,y)}wx.stroke();
   requestAnimationFrame(draw)}
 
-function open_(){if(!jv.hidden){if(SR&&!micOn)toggleMic(true);return}boot=0;awake=Date.now()+9000;jv.hidden=false;fitOrb();jvStats();setMode(SR?"off":"nosr");requestAnimationFrame(draw);$("#jv-type").focus();if(SR)toggleMic(true)}
+function open_(){if(!jv.hidden){if(SR&&!micOn)toggleMic(true);return}boot=0;awake=Date.now()+15000;jv.hidden=false;fitOrb();jvStats();setMode(SR?"off":"nosr");requestAnimationFrame(draw);$("#jv-type").focus();if(SR)toggleMic(true)}
 function close_(){jv.hidden=true;toggleMic(false);hush();$("#jv-ask").hidden=true}
 $("#jv-btn").onclick=open_;$("#jv-x").onclick=close_;$("#jv-mic").onclick=()=>toggleMic(!micOn);
 $("#jv-type").onkeydown=e=>{if(e.key==="Enter"&&e.target.value.trim()){const q=e.target.value.trim();e.target.value="";hush();ask(q)}};
@@ -2294,7 +2294,8 @@ addEventListener("resize",()=>{if(!jv.hidden)fitOrb()});
 if(/[?&#]jarvis\b/.test(location.search+location.hash))open_(); // the desktop shortcut opens straight into Jarvis
 // the listener (desktop/jarvis_listener.py) opens Jarvis on two claps / "Hey Jarvis" and hears with Whisper on the GPU;
 // while it runs, the page asks it to listen whenever Jarvis waits for you, instead of the browser's own recognition
-if(VIA_SERVER)setInterval(()=>{const want=!jv.hidden&&micOn&&(mode==="idle"||mode==="listen")&&Date.now()<awake&&Date.now()>listenFrom; // only right after it was called or answered
+if(VIA_SERVER)setInterval(()=>{if(serverEar&&mode==="listen"&&Date.now()>awake+8000)setMode("idle"); // +8 s: a long sentence may still be on its way
+  const want=!jv.hidden&&micOn&&(mode==="idle"||mode==="listen")&&Date.now()<awake&&Date.now()>listenFrom; // only right after it was called or answered
   fetch("/api/jarvis"+(want?"?listen=1":"")).then(r=>r.json()).then(j=>{
     polled=true;if(j.hear!==serverEar){serverEar=!!j.hear;if(serverEar){stopRec();if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;an=null}}else startRec()}
     // two claps or "Hey Jarvis" while it talks: it stops talking at once and listens
