@@ -949,6 +949,8 @@ def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
         if rms > max(SPEECH, 2.5 * SROOM[0]):
             talk["spoke"], talk["quiet"] = talk["spoke"] or now, now
         age = now - talk["t0"]
+        if not talk["wake"] and not talk["spoke"] and len(talk["frames"]) % 4 == 0 and not page_waits():
+            return None, room, claps, last, n  # the page is thinking or talking now: don't record Jarvis's own voice as a request
         if (talk["spoke"] and now - talk["quiet"] > END_QUIET) or age > MAX_TALK or (not talk["spoke"] and age > NO_SPEECH):
             heard = ears.text(talk["frames"]) if talk["spoke"] else ""
             log(f"heard: {heard!r} (loudest {talk['loud']:.4f}, needed {max(SPEECH, 2.5 * SROOM[0]):.4f})")

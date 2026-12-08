@@ -261,7 +261,7 @@ const server=http.createServer(async(req,res)=>{
         return send(res,200,await jvHand(action,arg,tok,confirmed))}catch(e){return send(res,503,{error:e.message||"The Jarvis listener isn't running."})}}
     // the listener's ears (Whisper on the GPU): it asks here whether the page waits for speech, and posts what it heard to /api/jarvis
     if(m==="GET"&&p==="/api/jarvis/hear"){jvEar=Date.now();return send(res,200,{listen:Date.now()<jvListen,page:Date.now()-jvSeen<4000})}
-    if(p==="/api/jarvis"){if(m==="GET"){jvSeen=Date.now();if(qs.get("listen")==="1")jvListen=Date.now()+2500;
+    if(p==="/api/jarvis"){if(m==="GET"){jvSeen=Date.now();jvListen=qs.get("listen")==="1"?Date.now()+2500:0; // ends at once when the page thinks or talks: 2.5 s more let the listener record Jarvis's own voice and send it back
         const o={open:jvWant,text:jvText,say:jvSay,hear:Date.now()-jvEar<3000};jvWant=false;jvText=null;jvSay=null;return send(res,200,o)}
       if(m==="POST"){const b=await readBody(req);if(typeof b.say==="string"){jvSay=b.say.trim().slice(0,500);return send(res,200,{ok:true})} // a reminder
         if(typeof b.text==="string"){jvText=b.text.trim().slice(0,1000);jvListen=0;return send(res,200,{ok:true})}
