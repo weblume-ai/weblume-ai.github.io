@@ -72,7 +72,7 @@ def open_jarvis(why):
 
 PRE_ROLL = 8       # blocks (80 ms each) kept from before a request starts
 SPEECH = 0.002      # raw loudness that counts as talking: NVIDIA Broadcast mutes the room (~0.00002) and keeps the voice quiet (~0.005)
-END_QUIET, NO_SPEECH, MAX_TALK = 1.3, 6.0, 25.0   # seconds: pause that ends a request, wait for a first word, longest request
+END_QUIET, NO_SPEECH, MAX_TALK = 1.1, 6.0, 25.0   # seconds: pause that ends a request, wait for a first word, longest request
 JUNK = {"", "اشتركوا في القناة", "ترجمة نانسي قنقر", "شكرا للمشاهدة", "Thank you."}  # what Whisper invents from silence
 
 
@@ -725,6 +725,32 @@ def act(action, arg, confirmed=False):
     return "I can't do that yet."
 
 
+SAID = {}  # short lines already spoken -> their mp3, so they play at once next time
+COMMON = ["Done, sir.", "Yes, sir?", "Goodbye, sir.", "That didn't work, sir.", "Playing, sir.", "Paused, sir.", "Next one, sir.",
+          "Muted, sir.", "Going back, sir.", "Alright, sir. I won't.", "I need your yes on the screen, sir."]
+
+
+def remember_voice(text, mp3):
+    if len(text) <= 100 and mp3:
+        if len(SAID) >= 300:
+            SAID.pop(next(iter(SAID)))  # the oldest
+        SAID[text] = mp3
+
+
+def warm_voice():
+    """The common lines made once at start, in the background."""
+    import asyncio
+    import edge_tts
+
+    async def make(t):
+        return b"".join([c["data"] async for c in edge_tts.Communicate(t, "en-GB-RyanNeural", pitch="-6Hz").stream() if c["type"] == "audio"])
+    for t in COMMON:
+        try:
+            remember_voice(t, asyncio.run(make(t)))
+        except Exception:
+            pass
+
+
 def voice_server():
     """Ryan's voice kept warm on 127.0.0.1:8788 (edge-tts already loaded), so a reply starts ~2 s sooner than starting edge-tts each time."""
     import asyncio
@@ -781,14 +807,19 @@ def voice_server():
                 self.send_response(200)
                 self.send_header("Content-Type", "audio/mpeg")
                 self.end_headers()
+                if text in SAID:  # a short line said before ("Done, sir."): no 1.2 s wait for Microsoft's voice service
+                    return self.wfile.write(SAID[text])
+                got = []
 
                 async def stream():
                     async for c in edge_tts.Communicate(text, "en-GB-RyanNeural", pitch="-6Hz").stream():
                         if c["type"] == "audio":
+                            got.append(c["data"])
                             self.wfile.write(c["data"])
                             self.wfile.flush()
                 try:
                     asyncio.run(stream())
+                    remember_voice(text, b"".join(got))
                 except Exception:
                     pass
                 return
@@ -884,6 +915,7 @@ def main():
         pass
     Path(__file__).with_name(".jarvis-token").write_text(TOKEN)
     threading.Thread(target=voice_server, daemon=True).start()
+    threading.Thread(target=warm_voice, daemon=True).start()
     threading.Thread(target=reminder_loop, daemon=True).start()
     room, claps, last, n = 0.02, [], 0.0, 0
     talk = None  # while recording a request: {"frames", "t0", "spoke", "quiet", "wake"}
