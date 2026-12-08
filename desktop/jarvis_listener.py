@@ -54,6 +54,9 @@ def log(line):
         pass
 
 
+LAUNCHED = [0.0]
+
+
 def open_jarvis(why):
     print("open:", why, flush=True)
     log("OPEN " + why)
@@ -65,6 +68,9 @@ def open_jarvis(why):
             return
     except Exception:
         pass
+    if time.time() - LAUNCHED[0] < 20:  # a window is still starting: claps again mustn't open a second one
+        return
+    LAUNCHED[0] = time.time()
     u = URL + "/?jarvis"  # Edge first: it has the natural Microsoft voices (Shakir); the keys come from the server's settings
     if subprocess.call(f'start "" msedge --app="{u}" --window-size=1280,860', shell=True):
         subprocess.call(f'start "" chrome --app="{u}" --window-size=1280,860', shell=True)
@@ -861,6 +867,8 @@ def pick_mic(devices, running):
     """NVIDIA Broadcast's mic while its app runs (it removes room noise, and the thresholds here are tuned for it), whatever
     Windows' default is: with the default on the raw Realtek mic Jarvis stopped hearing him (2026-12-03). None = default."""
     want = os.environ.get("JARVIS_MIC", "NVIDIA Broadcast")
+    if USE_RAW[0]:  # Broadcast handed over silence while the real mic heard him: the real mic for the rest of this run
+        return raw_mic(devices, 0)
     if want == "NVIDIA Broadcast" and not running:
         return None
     return next((i for i, d in enumerate(devices) if d["max_input_channels"] and want.lower() in d["name"].lower()), None)
@@ -930,7 +938,7 @@ def main():
                                  callback=lambda data, *_: blocks.put(data[:, 0].copy()))
             mic.start()
             raw_dev = raw_mic(sd.query_devices(), device)
-            if raw_dev is not None:
+            if raw_dev is not None and raw_dev != device:
                 try:
                     raw = sd.InputStream(device=raw_dev, samplerate=RATE, channels=1, dtype="int16", blocksize=CHUNK,
                                          callback=lambda data, *_: RAW.__setitem__(0, data[:, 0].copy()))
@@ -950,6 +958,10 @@ def main():
                 except queue.Empty:
                     log("mic stalled, reopening")
                     break
+                if DEAD[0]:
+                    DEAD[0] = False
+                    log("mic silent, reopening")
+                    break
                 try:
                     talk, room, claps, last, n = hear(pcm, talk, room, claps, last, n, model, ears, before, start)
                 except Exception as e:  # one bad block never stops the listener
@@ -965,7 +977,7 @@ def main():
             RAW[0] = None
 
 
-RAW, RAWS, SROOM = [None], [], [0.002]  # SROOM: the speech mic's own room level (claps use the raw mic's)  # the raw mic's latest 80 ms block (claps), and its open stream
+RAW, RAWS, SROOM, DEAD, USE_RAW = [None], [], [0.002], [False], [False]  # SROOM: the speech mic's own room level (claps use the raw mic's)  # the raw mic's latest 80 ms block (claps), and its open stream
 
 
 def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
@@ -977,6 +989,9 @@ def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
     loud = np.clip(pcm.astype(np.int32) * GAIN, -32768, 32767).astype(np.int16)
     if talk is not None:  # recording what you say to Jarvis
         talk["loud"] = max(talk.get("loud", 0), rms)
+        if RAW[0] is not None:
+            r = RAW[0].astype(np.float32) / 32768
+            talk["raw"] = max(talk.get("raw", 0), float(np.sqrt((r * r).mean())))
         talk["frames"].append(pcm.copy())  # the untouched sound for Whisper; it's evened out once at the end
         if rms > max(SPEECH, 2.5 * SROOM[0]):
             talk["spoke"], talk["quiet"] = talk["spoke"] or now, now
@@ -986,6 +1001,9 @@ def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
         if (talk["spoke"] and now - talk["quiet"] > END_QUIET) or age > MAX_TALK or (not talk["spoke"] and age > NO_SPEECH):
             heard = ears.text(talk["frames"]) if talk["spoke"] else ""
             log(f"heard: {heard!r} (loudest {talk['loud']:.4f}, needed {max(SPEECH, 2.5 * SROOM[0]):.4f})")
+            if talk["loud"] < 0.0003 and talk.get("raw", 0) > 0.01 and not USE_RAW[0]:
+                USE_RAW[0] = DEAD[0] = True  # the real mic heard a voice, Broadcast gave silence (it broke on 2026-12-08)
+                log(f"speech mic silent while the real mic heard {talk['raw']:.4f}: switching to the real mic")
             if heard or talk["wake"]:
                 post_text(heard)  # only its name: the page answers "Yes, sir?" and waits
             talk, last = None, time.time()
