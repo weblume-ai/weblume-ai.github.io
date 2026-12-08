@@ -337,46 +337,124 @@ def watch_loop():
                 say_now(msg)
 
 
-PHONE = Path(__file__).with_name(".jarvis-phone")  # his secret ntfy topic (git-ignored): the ntfy app on his phone subscribes to it
+PHONE = Path(__file__).with_name(".jarvis-phone")  # git-ignored: {"code": pairing code, "chat": his Telegram chat id}
 
 
-def phone_topic():
-    if not PHONE.exists():
-        PHONE.write_text("jarvis-" + secrets.token_urlsafe(18).replace("_", "").replace("-", "")[:22].lower())
-    return PHONE.read_text().strip()
+def phone_state():
+    try:
+        st = json.loads(PHONE.read_text())
+    except (OSError, ValueError):
+        st = {}
+    if not st.get("code"):
+        st["code"] = str(secrets.randbelow(900000) + 100000)
+        PHONE.write_text(json.dumps(st))
+    return st
+
+
+def tg_token():
+    """His own Telegram bot (free): the token he made with @BotFather, saved as keys.telegram in weblume-settings.json."""
+    try:
+        token = json.loads(SETTINGS.read_text(encoding="utf-8")).get("keys", {}).get("telegram", "").strip()
+    except (OSError, ValueError):
+        token = ""
+    return token if re.fullmatch(r"\d+:[\w-]{30,}", token) else ""
+
+
+def telegram(method, voice=None, **params):
+    token = tg_token()
+    if not token:
+        return None
+    if voice:  # a voice note: multipart upload of the mp3
+        b = "jv" + secrets.token_hex(8)
+        nl = "\r\n"
+        parts = [f'--{b}{nl}Content-Disposition: form-data; name="{k}"{nl}{nl}{v}{nl}'.encode() for k, v in params.items()]
+        parts.append(f'--{b}{nl}Content-Disposition: form-data; name="voice"; filename="jarvis.mp3"{nl}Content-Type: audio/mpeg{nl}{nl}'.encode()
+                     + voice + nl.encode())
+        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}", data=b"".join(parts) + f"--{b}--{nl}".encode(),
+                                     headers={"Content-Type": f"multipart/form-data; boundary={b}"})
+    else:
+        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}", data=json.dumps(params).encode(),
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=params.get("timeout", 0) + 15) as r:
+        return json.load(r).get("result")
 
 
 def phone(text):
-    """A push to his phone through ntfy.sh (free, no account)."""
+    """A message to his phone through his Telegram bot."""
+    chat = phone_state().get("chat")
+    if not chat:
+        return False
     try:
-        req = urllib.request.Request("https://ntfy.sh/" + phone_topic(), data=text[:1000].encode(), headers={"Title": "Jarvis"})
-        urllib.request.urlopen(req, timeout=8)
-        return True
+        ok = telegram("sendMessage", chat_id=chat, text=text[:3500]) is not None
+        spoken = re.sub(r"\s+", " ", re.sub(r"[؀-ۿ]+", " ", text)).strip()[:900]  # his voice speaks English only
+        if ok and re.search(r"[A-Za-z]", spoken):
+            import asyncio
+            import edge_tts
+
+            async def make():
+                return b"".join([c["data"] async for c in edge_tts.Communicate(spoken, "en-GB-RyanNeural", pitch="-6Hz").stream() if c["type"] == "audio"])
+            telegram("sendVoice", voice=asyncio.run(make()), chat_id=chat)  # he hears Jarvis, not only reads him
+        return ok
     except Exception as e:
-        log(f"phone: {e}")
+        log(f"phone: {type(e).__name__}")
         return False
 
 
-def phone_loop():
-    """What he writes to Jarvis from his phone (ntfy topic + '-in') goes to Jarvis like a spoken request; the answer goes back."""
+def tg_voice_text(file_id, ears):
+    """His voice note from Telegram -> text, with the same ears as the mic."""
+    import av
+    path = telegram("getFile", file_id=file_id)["file_path"]
+    with urllib.request.urlopen(f"https://api.telegram.org/file/bot{tg_token()}/{path}", timeout=30) as r:
+        data = r.read()
+    import io
+    c, rs, out = av.open(io.BytesIO(data)), av.AudioResampler(format="s16", layout="mono", rate=RATE), []
+    for fr in c.decode(audio=0):
+        out += [x.to_ndarray().reshape(-1) for x in rs.resample(fr)]
+    return ears.text([np.concatenate(out).astype(np.int16)]) if out else ""
+
+
+def phone_loop(ears):
+    """What he writes to his bot goes to Jarvis like a spoken request, and the answer goes back to Telegram.
+    Only his chat: the first one that sends the pairing code. Anyone else who finds the bot is ignored."""
+    offset = 0
     while True:
         try:
-            with urllib.request.urlopen(f"https://ntfy.sh/{phone_topic()}-in/json", timeout=90) as r:
-                for line in r:
-                    m = json.loads(line or b"{}")
-                    if m.get("event") == "message" and m.get("message"):
-                        log("phone request")
-                        req = urllib.request.Request(URL + "/api/jarvis", data=json.dumps({"text": m["message"][:500], "phone": True}).encode(),
-                                                     headers={"Content-Type": "application/json"})
-                        try:
-                            if not json.load(urllib.request.urlopen(URL + "/api/jarvis/hear", timeout=2)).get("page"):
-                                phone("Jarvis isn't open on the laptop right now. Clap twice there, or open it.")
-                                continue
-                            urllib.request.urlopen(req, timeout=3)
-                        except Exception as e:
-                            log(f"phone request: {e}")
-        except Exception:
-            time.sleep(5)  # a dropped stream (normal every so often): connect again
+            ups = telegram("getUpdates", offset=offset, timeout=50, allowed_updates=["message"])
+            if ups is None:
+                time.sleep(30)  # no bot token yet
+                continue
+            for u in ups:
+                offset = u["update_id"] + 1
+                m = u.get("message") or {}
+                chat, text = (m.get("chat") or {}).get("id"), (m.get("text") or "").strip()
+                if m.get("voice") and chat == phone_state().get("chat"):
+                    text = tg_voice_text(m["voice"]["file_id"], ears)  # he talked: heard like the mic (no name needed here)
+                    if not text:
+                        phone("Sorry, Aser, I couldn't make that out.")
+                        continue
+                st = phone_state()
+                if not st.get("chat"):
+                    if st["code"] in text:
+                        st["chat"] = chat
+                        PHONE.write_text(json.dumps(st))
+                        log("phone paired")
+                        phone("Connected, Aser. Write to me here any time.")
+                    continue
+                if chat != st["chat"] or not text:
+                    continue
+                log("phone request")
+                try:
+                    if not json.load(urllib.request.urlopen(URL + "/api/jarvis/hear", timeout=2)).get("page"):
+                        phone("Jarvis isn't open on the laptop right now. Clap twice there.")
+                        continue
+                    req = urllib.request.Request(URL + "/api/jarvis", data=json.dumps({"text": text[:500], "phone": True}).encode(),
+                                                 headers={"Content-Type": "application/json"})
+                    urllib.request.urlopen(req, timeout=3)
+                except Exception as e:
+                    log(f"phone request: {type(e).__name__}")
+        except Exception as e:
+            log(f"telegram: {type(e).__name__}")  # never the URL: it holds the token
+            time.sleep(10)
 
 
 def say_now(text):
@@ -1082,7 +1160,7 @@ def main():
     threading.Thread(target=warm_voice, daemon=True).start()
     threading.Thread(target=reminder_loop, daemon=True).start()
     threading.Thread(target=watch_loop, daemon=True).start()
-    threading.Thread(target=phone_loop, daemon=True).start()
+    threading.Thread(target=phone_loop, args=(ears,), daemon=True).start()
     room, claps, last, n = 0.02, [], 0.0, 0
     talk = None  # while recording a request: {"frames", "t0", "spoke", "quiet", "wake"}
     before = collections.deque(maxlen=PRE_ROLL)  # the last ~0.6 s, so the first word of a request isn't cut
