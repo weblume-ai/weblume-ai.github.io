@@ -153,12 +153,15 @@ async function jvGlance(prompt,jpg){const k=(readSettings().keys||{}).groq;if(k)
       body:JSON.stringify({model:"qwen/qwen3.8-27b",max_tokens:220,messages:[{role:"user",content:[{type:"text",text:prompt},{type:"image_url",image_url:{url:"data:image/jpeg;base64,"+jpg.toString("base64")}}]}]})});
     if(r.ok){const t=String((((await r.json()).choices||[])[0]||{}).message?.content||"").replace(/<think>[\s\S]*?<\/think>/g,"").trim();if(t)return t}}catch(e){}
   return jvVision(prompt,jpg)}
+const jvEyeBusy={};
 async function jvVision(prompt,jpg){const k=(readSettings().keys||{}).gemini;if(!k)throw new Error("Jarvis needs a Gemini key to see the screen.");
   // timed 2026-11-25: 3.1-flash-lite ~3.4 s and accurate boxes; 3.5-flash with thinking off ~8 s; 2.5-flash is retired, the bigger ones think for minutes
   for(const [model,effort] of [["gemini-3.1-flash-lite",null],["gemini-3.5-flash","none"],["gemini-flash-lite-latest",null]]){
+    if(Date.now()<(jvEyeBusy[model]||0))continue; // out of quota or slow a moment ago: the next one, no 30 s wait (clicks took ~1 min on 2026-12-08)
     const body={model,messages:[{role:"user",content:[{type:"text",text:prompt},{type:"image_url",image_url:{url:"data:image/jpeg;base64,"+jpg.toString("base64")}}]}]};if(effort)body.reasoning_effort=effort;
-    try{const r=await fetch("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+k},signal:AbortSignal.timeout(30000),body:JSON.stringify(body)});
-      if(r.ok){const j=await r.json();return String(((j.choices||[])[0]||{}).message?.content||"")}}catch(e){}}
+    try{const r=await fetch("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+k},signal:AbortSignal.timeout(9000),body:JSON.stringify(body)});
+      if(r.ok){const j=await r.json();return String(((j.choices||[])[0]||{}).message?.content||"")}
+      if(r.status===429||r.status===503)jvEyeBusy[model]=Date.now()+120000}catch(e){jvEyeBusy[model]=Date.now()+120000}}
   throw new Error("Gemini didn't answer.")}
 const RISKY=/delete|remove|trash|send|pay|buy|purchase|checkout|order|confirm|submit|transfer|install|uninstall|sign ?out|log ?out|حذف|امسح|مسح|إرسال|ارسال|ابعت|ادفع|دفع|شراء|اشتري|تأكيد|تثبيت|خروج/i;
 async function jvEyes(action,arg,tok){

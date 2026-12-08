@@ -2061,7 +2061,7 @@ jv.innerHTML='<span class="jv-brand">PHAINORA</span><span class="jv-time"><b id=
   +'<div class="jv-ask" id="jv-ask" hidden><span></span><button type="button" class="pri" data-a="1">✅ موافق</button><button type="button" data-a="0">✖ لا</button></div>'
   +'<div class="jv-bar"><button type="button" id="jv-mic" aria-label="الميكروفون" aria-pressed="false">🎙</button><input id="jv-type" placeholder="اتكلم أو اكتب هنا…" aria-label="اكتب لـ Jarvis"><button type="button" id="jv-x" aria-label="اقفل Jarvis">✕</button></div>';
 document.body.appendChild(jv);
-const S={idle:"سقّف مرتين وكلّمني",listen:"سامعك…",think:"بيشتغل…",speak:"بيتكلم…",ask:"محتاج موافقتك",off:"الميكروفون مقفول، اكتب تحت أو دوس 🎙",nosr:"المتصفح ده مش بيدعم السمع. افتح البرنامج من الأيقونة (Edge) أو اكتب تحت."};
+const S={idle:"كلّمني وقول «جارفيس» في كلامك",listen:"سامعك…",think:"بيشتغل…",speak:"بيتكلم…",ask:"محتاج موافقتك",off:"الميكروفون مقفول، اكتب تحت أو دوس 🎙",nosr:"المتصفح ده مش بيدعم السمع. افتح البرنامج من الأيقونة (Edge) أو اكتب تحت."};
 let mode="idle",awake=0,rec=null,micOn=false,level=0,pulse=0,stream=null,an=null,reply="",answer=null,serverEar=false,polled=false;
 const setMode=m=>{mode=m;$("#jv-state").textContent=S[m]};
 function jvLogAdd(q){const l=$("#jv-log");if(!l)return;constli=document.createElement("li"),tm=document.createElement("small");tm.textContent=new Date().toLocaleTimeString("en-GB");li.append(tm,document.createTextNode(q.slice(0,70)));l.prepend(li);while(l.children.length>5)l.lastChild.remove()}
@@ -2296,7 +2296,7 @@ if(/[?&#]jarvis\b/.test(location.search+location.hash))open_(); // the desktop s
 // the listener (desktop/jarvis_listener.py) opens Jarvis on two claps / "Hey Jarvis" and hears with Whisper on the GPU;
 // while it runs, the page asks it to listen whenever Jarvis waits for you, instead of the browser's own recognition
 if(VIA_SERVER)setInterval(()=>{if(serverEar&&mode==="listen"&&Date.now()>awake+8000)setMode("idle"); // +8 s: a long sentence may still be on its way
-  const want=!jv.hidden&&micOn&&(mode==="idle"||mode==="listen")&&Date.now()<awake&&Date.now()>listenFrom; // only right after it was called or answered
+  const want=!jv.hidden&&micOn&&(mode==="idle"||mode==="listen")&&(serverEar||Date.now()<awake)&&Date.now()>listenFrom; // the listener only takes speech with its name in it, so it listens the whole time it's open
   const cut=!jv.hidden&&micOn&&(mode==="speak"||mode==="think"); // working or talking: he can cut in (the listener ignores Jarvis's own voice)
   fetch("/api/jarvis"+(cut?"?listen=2":want?"?listen=1":"")).then(r=>r.json()).then(j=>{
     polled=true;if(j.hear!==serverEar){serverEar=!!j.hear;if(serverEar){stopRec();if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;an=null}}else startRec()}

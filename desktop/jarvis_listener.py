@@ -113,12 +113,26 @@ class Ears:
         audio = np.concatenate(frames).astype(np.float32) / 32768
         audio *= 0.9 / max(float(np.abs(audio).max()), 1e-4)
         segs, info = self.model.transcribe(audio, beam_size=1, vad_filter=True)
-        return his_words(" ".join(s.text.strip() for s in segs), info.language)
+        said = " ".join(s.text.strip() for s in segs)
+        return bool(NAME.search(said)) and his_words(said, info.language)
 
-    def text(self, frames):
+    def text(self, frames, need_name=False):
         audio = np.concatenate(frames).astype(np.float32) / 32768
         audio *= 0.9 / max(float(np.abs(audio).max()), 1e-4)  # even out a quiet mic without clipping (a fixed boost distorted Arabic)
         local = {}
+        if need_name and self.model:  # his rule: no "Jarvis" in it, not for Jarvis. Checked on the GPU first, so noise never reaches Gemini
+            segs, _ = self.model.transcribe(audio, language="ar", beam_size=5, vad_filter=True, initial_prompt=HINTS)
+            wt = " ".join(x.text.strip() for x in segs).strip()
+            if not NAME.search(wt):
+                return ""
+            if len(re.findall(r"[A-Za-z]", wt)) > 2 * len(re.findall(r"[؀-ۿ]", wt)):
+                return wt  # English: Whisper is right, no wait for Gemini
+            g = {}
+            gt = threading.Thread(target=lambda: g.update(t=gemini_text(audio)), daemon=True)
+            gt.start()
+            gt.join(GEMINI_WAIT)  # Gemini keeps his Egyptian words; when it's slow or out of quota, Whisper's text it is
+            t = g.get("t") or ""
+            return wt if not t or t.startswith("-") else t
 
         def whisper():  # runs alongside Gemini, so a failed or slow Gemini costs nothing extra
             segs, _ = self.model.transcribe(audio, language="ar", beam_size=5, vad_filter=True, initial_prompt=HINTS)
@@ -146,6 +160,7 @@ class Ears:
         return "" if t.strip(" .،") in JUNK else t
 
 
+NAME = re.compile(r"جا?ر?[فڤ][يى]?[سز]|jarvis|jervis|javis", re.I)  # Whisper/Gemini spellings of his name for it
 SAYING = ["", 0.0]  # what Jarvis is saying out loud and when it started (the voice server sets it)
 CUT_CHUNK = 2.5  # while Jarvis works or talks, every this many seconds of sound is checked for his voice
 
@@ -1037,14 +1052,16 @@ def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
                 return None, room, claps, last, n  # the page stopped waiting: nothing to record
             talk["busy"] = talk.get("busy") or st.get("busy", False)
         # Jarvis is working or talking: every 2.5 s of sound, is it him cutting in or Jarvis's own voice?
-        if talk.get("busy") and not talk.get("his") and talk["spoke"] and now - talk["spoke"] > CUT_CHUNK:
+        if talk.get("busy") and not talk.get("his") and talk["spoke"] and now - talk.get("checked", talk["spoke"]) > CUT_CHUNK:
+            talk["checked"] = now
             if not ears.peek(talk["frames"]):
-                return None, room, claps, last, n  # its own voice: dropped, a fresh recording starts
+                del talk["frames"][:-100]  # not him with the name yet: keep the last 8 s and keep checking
+                return talk, room, claps, last, n
             talk["his"] = True
             log("he cut in: Jarvis stops and listens")
             post_hush()
         if (talk["spoke"] and now - talk["quiet"] > END_QUIET) or age > MAX_TALK or (not talk["spoke"] and age > NO_SPEECH):
-            heard = ears.text(talk["frames"]) if talk["spoke"] else ""
+            heard = ears.text(talk["frames"], need_name=not talk["wake"]) if talk["spoke"] else ""
             log(f"heard: {heard!r} (loudest {talk['loud']:.4f}, needed {max(SPEECH, 2.5 * SROOM[0]):.4f})")
             if talk["loud"] < 0.0003 and talk.get("raw", 0) > 0.01 and not USE_RAW[0]:
                 USE_RAW[0] = DEAD[0] = True  # the real mic heard a voice, Broadcast gave silence (it broke on 2026-12-08)
@@ -1105,6 +1122,7 @@ def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
 
 
 SAYING[:] = ["Done, sir. Your video is playing now.", time.time()]
+assert NAME.search("افتح سبوتيفاي يا جارفيس") and NAME.search("open it Jarvis") and NAME.search("جارفس") and not NAME.search("شكرا لكم مرحبا بكم")
 assert not his_words("Done sir your video is playing") and his_words("Stop, open Spotify instead") and his_words("وقف") and his_words("x", "ar")
 SAYING[:] = ["", 0.0]
 assert is_double_clap([1.0, 1.4], 1.4) and not is_double_clap([1.0, 2.5], 2.5) and not is_double_clap([1.4], 1.4) and not is_double_clap([1.0, 1.1], 1.1)
