@@ -88,6 +88,9 @@ HINTS = ("يا جارفيس، افتح كروم، افتح يوتيوب، شغل
          "Jarvis, Claude, Chrome, YouTube, Spotify, Discord, WhatsApp, Gmail, Kaggle, Phainora, Weblume.")
 
 
+HINTS_EN = "Jarvis, open Chrome, open YouTube, play a song on Spotify, pause, next, volume up, Discord, WhatsApp, Gmail, Claude, Kaggle, Phainora, Weblume."
+
+
 class Ears:
     """Whisper on the GPU. Loads in the background, so a missing GPU or library only means: no ears (the page then uses the browser's)."""
     def __init__(self):
@@ -120,6 +123,12 @@ class Ears:
         audio = np.concatenate(frames).astype(np.float32) / 32768
         audio *= 0.9 / max(float(np.abs(audio).max()), 1e-4)  # even out a quiet mic without clipping (a fixed boost distorted Arabic)
         local = {}
+        if self.model:  # English: heard as English (forcing Arabic turned it into Arabic letters or a translation)
+            lang, prob, _ = self.model.detect_language(audio)
+            if lang == "en" and prob > 0.5:
+                segs, _ = self.model.transcribe(audio, language="en", beam_size=5, vad_filter=True, initial_prompt=HINTS_EN)
+                wt = " ".join(x.text.strip() for x in segs).strip()
+                return "" if wt.strip(" .,") in JUNK or (need_name and not NAME.search(wt)) else wt
         if need_name and self.model:  # his rule: no "Jarvis" in it, not for Jarvis. Checked on the GPU first, so noise never reaches Gemini
             segs, _ = self.model.transcribe(audio, language="ar", beam_size=5, vad_filter=True, initial_prompt=HINTS)
             wt = " ".join(x.text.strip() for x in segs).strip()
@@ -282,6 +291,92 @@ def load_reminders():
 
 def save_reminders(rs):
     REMINDERS.write_text(json.dumps(rs, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def filetime(t):
+    return int((t + 11644473600) * 10_000_000)  # Windows' notification times
+
+
+WATCH = {}  # app name -> time he asked; the next notification from that app is said out loud and sent to his phone
+
+
+def new_notes(app, since, db=None):
+    """Notifications from an app (Claude, WhatsApp...) that came after `since`, oldest first, as 'title: text'."""
+    import sqlite3
+    import xml.etree.ElementTree as ET
+    con = sqlite3.connect(f"file:{Path(db or NOTIFICATIONS).as_posix()}?mode=ro", uri=True, timeout=3)
+    try:
+        rows = con.execute("select n.Payload from Notification n join NotificationHandler h on h.RecordId = n.HandlerId "
+                           "where n.Type = 'toast' and lower(h.PrimaryId) like ? and n.ArrivalTime > ? order by n.ArrivalTime",
+                           (f"%{app.replace(' ', '')}%", since)).fetchall()
+    finally:
+        con.close()
+    out = []
+    for (payload,) in rows:
+        try:
+            texts = [" ".join((t.text or "").split()) for t in ET.fromstring(payload).iter("text")]
+        except ET.ParseError:
+            continue
+        out.append(": ".join(t for t in texts if t)[:200])
+    return [o for o in out if o]
+
+
+def watch_loop():
+    while True:
+        time.sleep(4)
+        for app, since in list(WATCH.items()):
+            try:
+                got = new_notes(app, since)
+            except Exception:
+                continue
+            if got:
+                WATCH.pop(app, None)
+                log(f"{app} notified ({len(got)})")  # the text itself stays out of the log
+                msg = f"Aser, {app.title()} is done. {got[-1]}"
+                phone(msg)
+                say_now(msg)
+
+
+PHONE = Path(__file__).with_name(".jarvis-phone")  # his secret ntfy topic (git-ignored): the ntfy app on his phone subscribes to it
+
+
+def phone_topic():
+    if not PHONE.exists():
+        PHONE.write_text("jarvis-" + secrets.token_urlsafe(18).replace("_", "").replace("-", "")[:22].lower())
+    return PHONE.read_text().strip()
+
+
+def phone(text):
+    """A push to his phone through ntfy.sh (free, no account)."""
+    try:
+        req = urllib.request.Request("https://ntfy.sh/" + phone_topic(), data=text[:1000].encode(), headers={"Title": "Jarvis"})
+        urllib.request.urlopen(req, timeout=8)
+        return True
+    except Exception as e:
+        log(f"phone: {e}")
+        return False
+
+
+def phone_loop():
+    """What he writes to Jarvis from his phone (ntfy topic + '-in') goes to Jarvis like a spoken request; the answer goes back."""
+    while True:
+        try:
+            with urllib.request.urlopen(f"https://ntfy.sh/{phone_topic()}-in/json", timeout=90) as r:
+                for line in r:
+                    m = json.loads(line or b"{}")
+                    if m.get("event") == "message" and m.get("message"):
+                        log("phone request")
+                        req = urllib.request.Request(URL + "/api/jarvis", data=json.dumps({"text": m["message"][:500], "phone": True}).encode(),
+                                                     headers={"Content-Type": "application/json"})
+                        try:
+                            if not json.load(urllib.request.urlopen(URL + "/api/jarvis/hear", timeout=2)).get("page"):
+                                phone("Jarvis isn't open on the laptop right now. Clap twice there, or open it.")
+                                continue
+                            urllib.request.urlopen(req, timeout=3)
+                        except Exception as e:
+                            log(f"phone request: {e}")
+        except Exception:
+            time.sleep(5)  # a dropped stream (normal every so often): connect again
 
 
 def say_now(text):
@@ -645,6 +740,14 @@ def act(action, arg, confirmed=False):
             return "What should the message say?"
         os.startfile(url)
         return "The message is ready in WhatsApp, sir. You press send."
+    if action == "watch_app":
+        app = re.sub(r"[^a-z0-9 ]", "", str(arg or "").lower()).strip()
+        if not app:
+            return "Which app, sir?"
+        WATCH[app] = filetime(time.time())
+        return f"I'll tell you when {app.title()} is done, sir."
+    if action == "phone_message":
+        return "Sent to your phone, sir." if phone(str(arg or "")) else "I couldn't reach your phone, sir."
     if action == "read_messages":
         try:
             return "\n".join(whatsapp_messages())
@@ -773,7 +876,8 @@ def act(action, arg, confirmed=False):
 
 
 SAID = {}  # short lines already spoken -> their mp3, so they play at once next time
-COMMON = ["Done, sir.", "Yes, sir?", "Goodbye, sir.", "That didn't work, sir.", "Playing, sir.", "Paused, sir.", "Next one, sir.",
+COMMON = ["Done, sir.", "Yes, sir?", "You're up late, Aser. How can I help?", "Good morning, Aser. How can I help?",
+          "Good afternoon, Aser. How can I help?", "Good evening, Aser. How can I help?", "Goodbye, sir.", "That didn't work, sir.", "Playing, sir.", "Paused, sir.", "Next one, sir.",
           "Muted, sir.", "Going back, sir.", "Alright, sir. I won't.", "I need your yes on the screen, sir."]
 
 
@@ -817,7 +921,7 @@ def voice_server():
                     msg = act(str(body.get("action", "")), body.get("arg"), confirmed=body.get("confirmed") is True)
                 except Exception as e:
                     msg = f"That didn't work: {e}"
-                private = body.get('action') in ('read_messages', 'get_selection', 'type_text', 'whatsapp_draft')  # his messages and texts stay out of the log file
+                private = body.get('action') in ('read_messages', 'get_selection', 'type_text', 'whatsapp_draft', 'phone_message')  # his messages and texts stay out of the log file
                 log(f"do {body.get('action')} {'(hidden)' if private else repr(body.get('arg'))}: {f'({len(str(msg))} chars)' if private else msg}")
                 if isinstance(msg, tuple):
                     out = json.dumps({"result": "Waiting for his yes on the screen.",
@@ -916,7 +1020,9 @@ def hear_state():
 def pick_mic(devices, running):
     """NVIDIA Broadcast's mic while its app runs (it removes room noise, and the thresholds here are tuned for it), whatever
     Windows' default is: with the default on the raw Realtek mic Jarvis stopped hearing him (2026-12-03). None = default."""
-    want = os.environ.get("JARVIS_MIC", "NVIDIA Broadcast")
+    want = os.environ.get("JARVIS_MIC", "real")  # his choice (2026-12-08): the laptop's own mic; Broadcast kept going silent
+    if want == "real":
+        return raw_mic(devices, 0)
     if USE_RAW[0]:  # Broadcast handed over silence while the real mic heard him: the real mic for the rest of this run
         return raw_mic(devices, 0)
     if want == "NVIDIA Broadcast" and not running:
@@ -975,6 +1081,8 @@ def main():
     threading.Thread(target=voice_server, daemon=True).start()
     threading.Thread(target=warm_voice, daemon=True).start()
     threading.Thread(target=reminder_loop, daemon=True).start()
+    threading.Thread(target=watch_loop, daemon=True).start()
+    threading.Thread(target=phone_loop, daemon=True).start()
     room, claps, last, n = 0.02, [], 0.0, 0
     talk = None  # while recording a request: {"frames", "t0", "spoke", "quiet", "wake"}
     before = collections.deque(maxlen=PRE_ROLL)  # the last ~0.6 s, so the first word of a request isn't cut
@@ -1122,6 +1230,7 @@ def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
 
 
 SAYING[:] = ["Done, sir. Your video is playing now.", time.time()]
+assert filetime(0) == 116444736000000000
 assert NAME.search("افتح سبوتيفاي يا جارفيس") and NAME.search("open it Jarvis") and NAME.search("جارفس") and not NAME.search("شكرا لكم مرحبا بكم")
 assert not his_words("Done sir your video is playing") and his_words("Stop, open Spotify instead") and his_words("وقف") and his_words("x", "ar")
 SAYING[:] = ["", 0.0]
