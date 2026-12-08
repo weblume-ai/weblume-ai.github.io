@@ -105,6 +105,16 @@ class Ears:
         except Exception as e:
             log(f"whisper not loaded: {e}")
 
+    def peek(self, frames):
+        """A fast look while Jarvis talks: is this him, or Jarvis's own voice from the speakers? Language found, not forced:
+        Jarvis speaks English only, so Arabic is always him."""
+        if not self.model:
+            return False
+        audio = np.concatenate(frames).astype(np.float32) / 32768
+        audio *= 0.9 / max(float(np.abs(audio).max()), 1e-4)
+        segs, info = self.model.transcribe(audio, beam_size=1, vad_filter=True)
+        return his_words(" ".join(s.text.strip() for s in segs), info.language)
+
     def text(self, frames):
         audio = np.concatenate(frames).astype(np.float32) / 32768
         audio *= 0.9 / max(float(np.abs(audio).max()), 1e-4)  # even out a quiet mic without clipping (a fixed boost distorted Arabic)
@@ -134,6 +144,22 @@ class Ears:
         if t.startswith("-"):  # Gemini's "no speech" answer
             t = ""
         return "" if t.strip(" .،") in JUNK else t
+
+
+SAYING = ["", 0.0]  # what Jarvis is saying out loud and when it started (the voice server sets it)
+CUT_CHUNK = 2.5  # while Jarvis works or talks, every this many seconds of sound is checked for his voice
+
+
+def his_words(text, lang="en"):
+    """True when the words are his, not Jarvis's own voice coming back from the speakers."""
+    text = text.strip(" .،")
+    if not text or text in JUNK:
+        return False
+    said, t = SAYING
+    if lang == "ar" or re.search(r"[؀-ۿ]", text) or time.time() - t > 6 + len(said) / 12:
+        return True  # Arabic, or Jarvis isn't talking right now
+    mine = set(re.findall(r"\w+", said.lower())) | {"sir", "jarvis"}
+    return len([w for w in re.findall(r"\w+", text.lower()) if w not in mine]) >= 2
 
 
 GEMINI_WAIT = 2.5  # seconds; Gemini answers in ~2 s, past that Whisper's text is used (3.5 made every request feel slow)
@@ -813,6 +839,7 @@ def voice_server():
                 self.send_response(200)
                 self.send_header("Content-Type", "audio/mpeg")
                 self.end_headers()
+                SAYING[:] = [text, time.time()]
                 if text in SAID:  # a short line said before ("Done, sir."): no 1.2 s wait for Microsoft's voice service
                     return self.wfile.write(SAID[text])
                 got = []
@@ -854,6 +881,14 @@ def post_text(text):
         urllib.request.urlopen(req, timeout=3)
     except Exception as e:
         log(f"post failed: {e}")
+
+
+def post_hush():
+    try:
+        req = urllib.request.Request(URL + "/api/jarvis", data=b'{"hush": true}', headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=3)
+    except Exception as e:
+        log(f"hush failed: {e}")
 
 
 def hear_state():
@@ -996,14 +1031,26 @@ def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
         if rms > max(SPEECH, 2.5 * SROOM[0]):
             talk["spoke"], talk["quiet"] = talk["spoke"] or now, now
         age = now - talk["t0"]
-        if not talk["wake"] and not talk["spoke"] and len(talk["frames"]) % 4 == 0 and not page_waits():
-            return None, room, claps, last, n  # the page is thinking or talking now: don't record Jarvis's own voice as a request
+        if len(talk["frames"]) % 4 == 0 and not talk.get("his"):
+            st = hear_state()
+            if not talk["wake"] and not talk["spoke"] and not st.get("listen"):
+                return None, room, claps, last, n  # the page stopped waiting: nothing to record
+            talk["busy"] = talk.get("busy") or st.get("busy", False)
+        # Jarvis is working or talking: every 2.5 s of sound, is it him cutting in or Jarvis's own voice?
+        if talk.get("busy") and not talk.get("his") and talk["spoke"] and now - talk["spoke"] > CUT_CHUNK:
+            if not ears.peek(talk["frames"]):
+                return None, room, claps, last, n  # its own voice: dropped, a fresh recording starts
+            talk["his"] = True
+            log("he cut in: Jarvis stops and listens")
+            post_hush()
         if (talk["spoke"] and now - talk["quiet"] > END_QUIET) or age > MAX_TALK or (not talk["spoke"] and age > NO_SPEECH):
             heard = ears.text(talk["frames"]) if talk["spoke"] else ""
             log(f"heard: {heard!r} (loudest {talk['loud']:.4f}, needed {max(SPEECH, 2.5 * SROOM[0]):.4f})")
             if talk["loud"] < 0.0003 and talk.get("raw", 0) > 0.01 and not USE_RAW[0]:
                 USE_RAW[0] = DEAD[0] = True  # the real mic heard a voice, Broadcast gave silence (it broke on 2026-12-08)
                 log(f"speech mic silent while the real mic heard {talk['raw']:.4f}: switching to the real mic")
+            if talk.get("busy") and not talk.get("his") and not his_words(heard):
+                heard = ""  # Jarvis's own voice from the speakers, not a request
             if heard or talk["wake"]:
                 post_text(heard)  # only its name: the page answers "Yes, sir?" and waits
             talk, last = None, time.time()
@@ -1057,6 +1104,9 @@ def hear(pcm, talk, room, claps, last, n, model, ears, before, start):
     return talk, room, claps, last, n
 
 
+SAYING[:] = ["Done, sir. Your video is playing now.", time.time()]
+assert not his_words("Done sir your video is playing") and his_words("Stop, open Spotify instead") and his_words("وقف") and his_words("x", "ar")
+SAYING[:] = ["", 0.0]
 assert is_double_clap([1.0, 1.4], 1.4) and not is_double_clap([1.0, 2.5], 2.5) and not is_double_clap([1.4], 1.4) and not is_double_clap([1.0, 1.1], 1.1)
 if __name__ == "__main__":
     main()

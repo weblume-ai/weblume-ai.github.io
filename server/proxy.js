@@ -143,7 +143,7 @@ function forgetMemory(texts){
   if(!Array.isArray(texts)||!texts.length||texts.length>MAX_NOTES||!texts.every(t=>typeof t==="string"))return{code:400,body:{error:"ابعت قايمة بنصوص الملاحظات اللي هتتمسح."}};
   const drop=new Set(texts.map(t=>t.trim())),notes=readMemory(),keep=notes.filter(n=>!drop.has(n.text));
   fs.writeFileSync(MEMORY_FILE(),JSON.stringify({notes:keep},null,1),{mode:0o600});return{code:200,body:{removed:notes.length-keep.length,left:keep.length}}}
-let jvSeen=0,jvWant=false,jvText=null,jvListen=0,jvEar=0,jvSay=null;
+let jvSeen=0,jvWant=false,jvText=null,jvListen=0,jvEar=0,jvSay=null,jvBusy=false,jvHush=false;
 // Jarvis's hands and eyes. The listener (127.0.0.1:8788, per-run token) does the clicking; the screen goes to Gemini only when he asks to look or click
 async function jvHand(action,arg,tok,confirmed=false){const w=await fetch("http://127.0.0.1:8788/do",{method:"POST",headers:{"Content-Type":"application/json","X-Jarvis-Token":tok},body:JSON.stringify({action,arg,confirmed}),signal:AbortSignal.timeout(20000)});
   if(!w.ok)throw new Error("The listener refused.");return w.json()}
@@ -260,10 +260,11 @@ const server=http.createServer(async(req,res)=>{
       try{if(action==="look"||action==="click")return send(res,200,await jvEyes(action,arg,tok));
         return send(res,200,await jvHand(action,arg,tok,confirmed))}catch(e){return send(res,503,{error:e.message||"The Jarvis listener isn't running."})}}
     // the listener's ears (Whisper on the GPU): it asks here whether the page waits for speech, and posts what it heard to /api/jarvis
-    if(m==="GET"&&p==="/api/jarvis/hear"){jvEar=Date.now();return send(res,200,{listen:Date.now()<jvListen,page:Date.now()-jvSeen<4000})}
-    if(p==="/api/jarvis"){if(m==="GET"){jvSeen=Date.now();jvListen=qs.get("listen")==="1"?Date.now()+2500:0; // ends at once when the page thinks or talks: 2.5 s more let the listener record Jarvis's own voice and send it back
-        const o={open:jvWant,text:jvText,say:jvSay,hear:Date.now()-jvEar<3000};jvWant=false;jvText=null;jvSay=null;return send(res,200,o)}
+    if(m==="GET"&&p==="/api/jarvis/hear"){jvEar=Date.now();return send(res,200,{listen:Date.now()<jvListen,busy:jvBusy&&Date.now()<jvListen,page:Date.now()-jvSeen<4000})}
+    if(p==="/api/jarvis"){if(m==="GET"){jvSeen=Date.now();jvListen=/^[12]$/.test(qs.get("listen")||"")?Date.now()+2500:0;jvBusy=qs.get("listen")==="2"; // 2 = it's working or talking: he may cut in // ends at once when the page thinks or talks: 2.5 s more let the listener record Jarvis's own voice and send it back
+        const o={open:jvWant,text:jvText,say:jvSay,hush:jvHush,hear:Date.now()-jvEar<3000};jvWant=false;jvText=null;jvSay=null;jvHush=false;return send(res,200,o)}
       if(m==="POST"){const b=await readBody(req);if(typeof b.say==="string"){jvSay=b.say.trim().slice(0,500);return send(res,200,{ok:true})} // a reminder
+        if(b.hush===true){jvHush=true;return send(res,200,{ok:true})} // he started talking over Jarvis: stop and listen
         if(typeof b.text==="string"){jvText=b.text.trim().slice(0,1000);jvListen=0;return send(res,200,{ok:true})}
         const page=Date.now()-jvSeen<4000;if(page)jvWant=true;return send(res,200,{page})}
       return send(res,405,{error:"Method غير مسموح."})}

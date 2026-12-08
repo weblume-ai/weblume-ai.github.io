@@ -2155,7 +2155,7 @@ async function jvLocal(name,args){
 const JV_NAMES=new Set(JV_TOOLS.map(x=>x.function.name)); // the model may only call these; a click it can't take back waits for a click on «yes»
 function jvConfirm(c){return new Promise(res=>{answer=yes=>res(yes);const b=$("#jv-ask");b.querySelector("span").textContent="⏸ "+c.label+"?";b.hidden=false;setMode("ask");say("I need your yes on the screen, sir.",()=>setMode("ask"));b.querySelector(".pri").focus()})}
 const JV_SCREEN=/(شاش|قدامي|قدامك|فاتح|مفتوح|الصفح|ده|دي|دا|دى|هنا|غي[ّ]?ر|عد[ّ]?ل|اسم|اضغط|دوس|اختار|اختر|مربع|زرار|زر |خان|كلام|نص|screen|this|here|change|rename|edit|click|select)/i;
-async function quick(q){const k=cfg.keys&&cfg.keys.groq;if(!k)return "";
+async function quick(q){const k=cfg.keys&&cfg.keys.groq,g=jvGen;if(!k)return "";
   // a request about what's on the screen gets a fresh look first (~1.5 s), in parallel with the notes
   const onScreen=JV_SCREEN.test(q);if(onScreen)$("#jv-say").textContent="👁 looking at your screen…";
   const sel=JV_SEL.test(q)?fetch("/api/do",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"get_selection",arg:""})}).then(x=>x.json()).then(d=>typeof d.result==="string"?d.result:"").catch(()=>""):Promise.resolve("");
@@ -2167,13 +2167,13 @@ async function quick(q){const k=cfg.keys&&cfg.keys.groq;if(!k)return "";
   // each Groq model has its own per-minute limit: when the big one is full (429) the next one answers instead of failing
   const models=["openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b"];let mi=0,acted=false;
   const typed=new Set();
-  try{for(let round=0;round<5;round++){ // several steps: look, click, type, enter, look again
+  try{for(let round=0;round<5&&g===jvGen;round++){ // several steps: look, click, type, enter, look again
       const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+k},
         body:JSON.stringify({model:models[mi],...(/gpt-oss/.test(models[mi])?{reasoning_effort:"low"}:{}),max_tokens:500,tools:JV_TOOLS,messages:msgs})});
       if(!r.ok){console.warn("jarvis groq",models[mi],r.status);if(mi<models.length-1){mi++;round--;continue}return acted?"Done, sir.":""}
       const m=((await r.json()).choices||[{}])[0].message||{};if(m.tool_calls&&m.tool_calls.length)acted=true;
       if(m.tool_calls&&m.tool_calls.length){msgs.push({role:"assistant",content:m.content||"",tool_calls:m.tool_calls});
-        for(const c of m.tool_calls){let args={};try{args=JSON.parse(c.function.arguments||"{}")||{}}catch(e){}const arg=args.arg;
+        for(const c of m.tool_calls){if(g!==jvGen)return "";let args={};try{args=JSON.parse(c.function.arguments||"{}")||{}}catch(e){}const arg=args.arg;
           const name=c.function.name;if(!JV_NAMES.has(name)){msgs.push({role:"tool",tool_call_id:c.id,content:"Not allowed."});continue}
           $("#jv-say").textContent="⚙ "+name+" "+(arg||"");
           const post=(action,a,confirmed)=>fetch("/api/do",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,arg:a,confirmed:!!confirmed})}).then(x=>x.json()).catch(()=>({error:"The Jarvis listener isn't running."}));
@@ -2220,7 +2220,8 @@ function jvCommand(s){s=s.replace(/[.،!؟?]+$/,"").trim();
   if(m){const what=m[1].replace(/^(لي\s+)?(أول|اول|first)\s+/i,"").replace(/^(أغنية|اغنية|اغنيه|أغنيه|الأغنية|الاغنية|أغاني|اغاني|song|track)\s+/i,"").replace(/^(في|من|ف)\s+/,"")
       .replace(/^(تراك|ألبوم|البوم|الألبوم|album)\s+/i,"").replace(/\s+(على|ع|في|من)\s+(يوتيوب|اليوتيوب|youtube)$/i,"").trim();if(what.length>1)return["play_youtube",what]}
   return null}
-async function ask(q){if(!q.replace(WAKE," ").replace(/[\s.،,!؟?]+/g,"")){awake=Date.now()+JV_FOLLOW;say("Yes, sir?");return} // only its name: answer and wait
+let jvGen=0; // each new request bumps it: an older job still running sees it changed and stops
+async function ask(q){const g=++jvGen;if(!q.replace(WAKE," ").replace(/[\s.،,!؟?]+/g,"")){awake=Date.now()+JV_FOLLOW;say("Yes, sir?");return} // only its name: answer and wait
   // while a project is still building he can keep talking: only a second big job waits; the project's own reply is kept for when it ends
   if(busy&&classifyTask(q)!=="chat"){say("I'm still building the last one, sir. I'll tell you when it's done.");return}
   stopRec();hush();awake=0;$("#jv-you").textContent=q;jvLogAdd(q);$("#jv-say").textContent="";$("#jv-say").style.whiteSpace="";setMode("think");
@@ -2232,9 +2233,9 @@ async function ask(q){if(!q.replace(WAKE," ").replace(/[\s.،,!؟?]+/g,"")){awak
   if(JV_MSGS.test(bare)&&!/^\s*(اكتب|ابعت|write|send)/i.test(bare)){await jvMessages();return}
   const cmd=jvCommand(bare);
   if(cmd==="bye"){say("Goodbye, sir.",jvBye);return}
-  if(cmd){const d=await quickDo(cmd[0],cmd[1]);if(d.result&&!/couldn't find|won't|isn't open/i.test(d.result)){say(d.result.replace(/ in Chrome\./,"."));return}}
+  if(cmd){const d=await quickDo(cmd[0],cmd[1]);if(g!==jvGen)return;if(d.result&&!/couldn't find|won't|isn't open/i.test(d.result)){say(d.result.replace(/ in Chrome\./,"."));return}}
   // every question goes to Jarvis's own brain (Groq) except building a site or code, which needs the full app's tools
-  if(!/^(site|code)$/.test(classifyTask(q))){const a=await quick(q);
+  if(!/^(site|code)$/.test(classifyTask(q))){const a=await quick(q);if(g!==jvGen)return; // he cut in with something new
     if(a==="__BYE__"){say("Goodbye, sir.",jvBye);return} // a Jarvis-only window closes; two claps opens it again
     if(a){say(a);return}
     say("Sorry, sir, my brain is busy for a moment. Ask me again in a minute.");return} // the big app's key is dead, so it would only fail too
@@ -2296,10 +2297,12 @@ if(/[?&#]jarvis\b/.test(location.search+location.hash))open_(); // the desktop s
 // while it runs, the page asks it to listen whenever Jarvis waits for you, instead of the browser's own recognition
 if(VIA_SERVER)setInterval(()=>{if(serverEar&&mode==="listen"&&Date.now()>awake+8000)setMode("idle"); // +8 s: a long sentence may still be on its way
   const want=!jv.hidden&&micOn&&(mode==="idle"||mode==="listen")&&Date.now()<awake&&Date.now()>listenFrom; // only right after it was called or answered
-  fetch("/api/jarvis"+(want?"?listen=1":"")).then(r=>r.json()).then(j=>{
+  const cut=!jv.hidden&&micOn&&(mode==="speak"||mode==="think"); // working or talking: he can cut in (the listener ignores Jarvis's own voice)
+  fetch("/api/jarvis"+(cut?"?listen=2":want?"?listen=1":"")).then(r=>r.json()).then(j=>{
     polled=true;if(j.hear!==serverEar){serverEar=!!j.hear;if(serverEar){stopRec();if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;an=null}}else startRec()}
     // two claps or "Hey Jarvis" while it talks: it stops talking at once and listens
     if(j.open){if(!jv.hidden)hush();open_();try{window.focus()}catch(e){}awake=Date.now()+JV_FOLLOW;if(serverEar)setMode("listen")}
+    if(j.hush&&!jv.hidden&&(mode==="speak"||mode==="think")){hush();jvGen++;awake=Date.now()+JV_FOLLOW;$("#jv-say").textContent="";setMode("listen")} // he talks over it: stop, listen
     if(typeof j.say==="string"&&j.say){if(jv.hidden)open_();say(j.say)} // a reminder came due
     if(typeof j.text==="string"&&!jv.hidden&&mode!=="ask"){$("#jv-you").textContent=j.text;ask(j.text)}}).catch(()=>{})},300);
 })();
